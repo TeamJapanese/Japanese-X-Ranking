@@ -1,3 +1,4 @@
+
 pyrogram>=2.0.106
 tgcrypto>=1.2.0
 
@@ -6,11 +7,8 @@ pyrogram>=2.0.0
 tgcrypto>=1.2.5
 pymongo>=4.3.0
 
-
-dependabot/pip/python-dotenv-gte-1.2.4
 dnspython>=2.3.0
 python-dotenv>=1.2.4
-=======
 
 python-dotenv>=1.2.2
 
