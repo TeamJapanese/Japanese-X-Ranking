@@ -2,10 +2,10 @@
 pyrogram>=2.0.106
 tgcrypto>=1.2.0
 
-pymongo>=4.18.3
+pymongo>=4.20.2
 pyrogram>=2.0.0
 tgcrypto>=1.2.5
-pymongo>=4.3.0
+pymongo>=4.20.2
 
 dnspython>=2.3.0
 python-dotenv>=1.2.4
