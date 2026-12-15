@@ -1,6 +1,7 @@
 
 import os
-from pymongo import MongoClient
+from pymongo import MongoClient, DESCENDING
+from pymongo.errors import PyMongoError
 
 # -------------------- DB SETUP -------------------- #
 
@@ -21,11 +22,11 @@ group_users_col = db["group_users"]
 
 def add_user(user_id: int, name: str):
     users_col.update_one(
-        {"user_id": user_id},
+        {"user_id": int(user_id)},
         {
-            "$set": {"name": name},
+            "$set": {"name": name or "Unknown"},
             "$setOnInsert": {
-                "user_id": user_id,
+                "user_id": int(user_id),
                 "points": 0,
                 "coins": 0
             }
@@ -36,11 +37,11 @@ def add_user(user_id: int, name: str):
 
 def update_user(user_id: int, points: int = 0, coins: int = 0):
     users_col.update_one(
-        {"user_id": user_id},
+        {"user_id": int(user_id)},
         {
             "$inc": {
-                "points": points,
-                "coins": coins
+                "points": int(points),
+                "coins": int(coins)
             }
         },
         upsert=True
@@ -52,61 +53,79 @@ def add_points(user_id: int, points: int = 0, coins: int = 0):
 
 
 def get_user(user_id: int):
-    return users_col.find_one({"user_id": user_id})
+    return users_col.find_one({"user_id": int(user_id)})
 
 
 def get_top_users(limit: int = 10):
     return list(
-        users_col.find({"user_id": {"$exists": True}})
-        .sort("points", -1)
+        users_col.find(
+            {"user_id": {"$exists": True}},
+            {"_id": 0, "user_id": 1, "name": 1, "points": 1}
+        )
+        .sort([
+            ("points", DESCENDING),
+            ("user_id", 1)
+        ])
         .limit(limit)
     )
 
 
 def get_user_rank(user_id: int):
-    users = list(
-        users_col.find({"user_id": {"$exists": True}})
-        .sort("points", -1)
-    )
+    user = get_user(user_id)
 
-    for i, user in enumerate(users, start=1):
-        if user.get("user_id") == user_id:
-            return i, user
+    if not user:
+        return None, None
 
-    return None, None
+    points = int(user.get("points", 0) or 0)
+
+    rank = users_col.count_documents({
+        "user_id": {"$exists": True},
+        "points": {"$gt": points}
+    }) + 1
+
+    return rank, user
 
 
 # -------------------- GROUPS -------------------- #
 
 def add_group(group_id: int, title: str):
     groups_col.update_one(
-        {"group_id": group_id},
+        {"group_id": int(group_id)},
         {
             "$set": {"title": title},
-            "$setOnInsert": {"group_id": group_id}
+            "$setOnInsert": {"group_id": int(group_id)}
         },
         upsert=True
     )
 
 
 def get_group(group_id: int):
-    return groups_col.find_one({"group_id": group_id})
+    return groups_col.find_one({"group_id": int(group_id)})
+
+
+def get_all_group_ids():
+    return [
+        group["group_id"]
+        for group in groups_col.find(
+            {"group_id": {"$exists": True}},
+            {"_id": 0, "group_id": 1}
+        )
+    ]
 
 
 # -------------------- GROUP USERS -------------------- #
 
-def add_group_user(
-    group_id: int,
-    user_id: int,
-    name: str
-):
+def add_group_user(group_id: int, user_id: int, name: str):
     group_users_col.update_one(
-        {"group_id": group_id, "user_id": user_id},
         {
-            "$set": {"name": name},
+            "group_id": int(group_id),
+            "user_id": int(user_id)
+        },
+        {
+            "$set": {"name": name or "Unknown"},
             "$setOnInsert": {
-                "group_id": group_id,
-                "user_id": user_id,
+                "group_id": int(group_id),
+                "user_id": int(user_id),
                 "points": 0,
                 "coins": 0
             }
@@ -122,11 +141,14 @@ def update_group_user(
     coins: int = 0
 ):
     group_users_col.update_one(
-        {"group_id": group_id, "user_id": user_id},
+        {
+            "group_id": int(group_id),
+            "user_id": int(user_id)
+        },
         {
             "$inc": {
-                "points": points,
-                "coins": coins
+                "points": int(points),
+                "coins": int(coins)
             }
         },
         upsert=True
@@ -135,29 +157,76 @@ def update_group_user(
 
 def get_group_top_users(group_id: int, limit: int = 10):
     return list(
-        group_users_col.find({"group_id": group_id})
-        .sort("points", -1)
+        group_users_col.find(
+            {
+                "group_id": int(group_id),
+                "user_id": {"$exists": True}
+            },
+            {"_id": 0, "user_id": 1, "name": 1, "points": 1}
+        )
+        .sort([
+            ("points", DESCENDING),
+            ("user_id", 1)
+        ])
         .limit(limit)
     )
 
 
 def get_group_user_rank(group_id: int, user_id: int):
-    users = list(
-        group_users_col.find({"group_id": group_id})
-        .sort("points", -1)
-    )
+    user = group_users_col.find_one({
+        "group_id": int(group_id),
+        "user_id": int(user_id)
+    })
 
-    for i, user in enumerate(users, start=1):
-        if user.get("user_id") == user_id:
-            return i, user
+    if not user:
+        return None, None
 
-    return None, None
+    points = int(user.get("points", 0) or 0)
+
+    rank = group_users_col.count_documents({
+        "group_id": int(group_id),
+        "user_id": {"$exists": True},
+        "points": {"$gt": points}
+    }) + 1
+
+    return rank, user
+
+
+def get_group_users_count(group_id: int):
+    return group_users_col.count_documents({
+        "group_id": int(group_id),
+        "user_id": {"$exists": True}
+    })
+
+
+# -------------------- GAME SCORE SYNC -------------------- #
+
+def record_game_result(
+    user_id: int,
+    name: str,
+    points: int = 0,
+    coins: int = 0,
+    group_id: int = None
+):
+    user_id = int(user_id)
+    points = int(points)
+    coins = int(coins)
+
+    # Update global user
+    add_user(user_id, name)
+    update_user(user_id, points, coins)
+
+    # Update group-specific user
+    if group_id is not None and int(group_id) < 0:
+        add_group_user(group_id, user_id, name)
+        update_group_user(group_id, user_id, points, coins)
+
+    return True
 
 
 # -------------------- BROADCAST HELPERS -------------------- #
 
 def _to_telegram_id(value, allow_negative=False):
-    """Return a numeric Telegram ID, or None for invalid values."""
 
     if isinstance(value, bool):
         return None
@@ -176,10 +245,10 @@ def _to_telegram_id(value, allow_negative=False):
 
         if allow_negative and value.startswith("-"):
             digits = value[1:]
+
             if digits.isdigit() and int(digits) > 0:
                 return -int(digits)
 
-    # MongoDB ObjectId is NOT a Telegram chat ID.
     return None
 
 
@@ -190,10 +259,8 @@ def get_all_user_ids():
         {},
         {"_id": 1, "user_id": 1}
     ):
-        # Prefer the actual Telegram user_id field.
         user_id = _to_telegram_id(user.get("user_id"))
 
-        # Legacy support only when _id itself is numeric.
         if user_id is None:
             user_id = _to_telegram_id(user.get("_id"))
 
@@ -210,13 +277,11 @@ def get_all_group_ids():
         {},
         {"_id": 1, "group_id": 1}
     ):
-        # Prefer the actual Telegram group_id field.
         group_id = _to_telegram_id(
             group.get("group_id"),
             allow_negative=True
         )
 
-        # Legacy support only when _id itself is numeric.
         if group_id is None:
             group_id = _to_telegram_id(
                 group.get("_id"),
@@ -229,7 +294,6 @@ def get_all_group_ids():
     return list(group_ids)
 
 
-# Compatibility helpers for existing code.
 def get_all_users():
     return users_col.find({}, {"_id": 1, "user_id": 1})
 
@@ -241,11 +305,15 @@ def get_all_groups():
 # -------------------- COUNTS -------------------- #
 
 def total_users():
-    return users_col.count_documents({})
+    return users_col.count_documents({
+        "user_id": {"$exists": True}
+    })
 
 
 def total_groups():
-    return groups_col.count_documents({})
+    return groups_col.count_documents({
+        "group_id": {"$exists": True}
+    })
 
 
 def get_users_count():
@@ -254,3 +322,20 @@ def get_users_count():
 
 def get_groups_count():
     return total_groups()
+
+
+def get_total_group_players():
+    return group_users_col.count_documents({
+        "user_id": {"$exists": True}
+    })
+
+
+# -------------------- DATABASE HEALTH -------------------- #
+
+def check_database():
+    try:
+        mongo.admin.command("ping")
+        return True
+    except PyMongoError:
+        return False
+        
