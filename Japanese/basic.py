@@ -1,26 +1,3 @@
-"""MIT License"""
-
-"""Copyright (c) 2026 [TeamJapanese](https://github.com/TeamJapanese)"""
-
-"""Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:"""
-
-"""The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software."""
-
-"""THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE."""
-
-
 import os
 import random
 import asyncio
@@ -35,10 +12,28 @@ from pyrogram.enums import ParseMode
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 import asyncio
 from Japanese.database import add_user
-
+from pyrogram.errors import MessageNotModified
 from Japanese.database import get_groups_count, get_users_count, get_all_user_ids, get_all_group_ids
 from Japanese.utils.helpers import generate_challenge_image, generate_reward
 from Japanese.utils.constants import WORDS_POOL, CHALLENGE_INTERVAL
+
+
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from Japanese.database import (
+    record_game_result,
+    get_top_users,
+    get_user_rank,
+    get_group_top_users,
+    get_group_user_rank,
+    get_group_users_count,
+    total_users
+)
+
+
+
+
+
+
 
 
 LOG_CHAT_ID = -1002519094633  # Your log group ID
@@ -709,9 +704,6 @@ async def help_command(client: Client, message: Message):
 
 
 
-
-
-
 @Client.on_message(filters.command("topgame"))
 async def topgame_command(client: Client, message: Message):
     top_players = list(
@@ -742,16 +734,153 @@ async def topgame_command(client: Client, message: Message):
 
     leaderboard += "━━━━━━━━━━━━━━━━━━━\n"
     leaderboard += f"⚡⚡ **ᴘᴏᴡᴇʀᴇᴅ ʙʏ:** [ᴛᴇᴧᴍ ᴊᴧᴘᴧɴᴇsᴇ]({TEAM_LINK})"
-
     await message.reply_text(
         leaderboard,
         disable_web_page_preview=True
     )
 
 
+# -------------------- RANKING SYSTEM -------------------- #
+
+def ranking_keyboard(group_id, user_id):
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                "👥 Group Ranking",
+                callback_data=f"rank_group_{group_id}_{user_id}"
+            ),
+            InlineKeyboardButton(
+                "🌍 Global Ranking",
+                callback_data=f"rank_global_{group_id}_{user_id}"
+            )
+        ]
+    ])
 
 
 
+
+
+
+
+
+
+def build_ranking_text(user, rank, total, players, title):
+    if not user:
+        return (
+            f"🏅 **ʏᴏᴜʀ ʀᴀɴᴋɪɴɢ** 🏅\n\n"
+            f"❌ You haven't played any games yet!\n\n"
+            f"━━━━━━━━━━━━━━━━━━━\n"
+            f"👥 **{title}**\n"
+            f"━━━━━━━━━━━━━━━━━━━\n"
+            f"⚡⚡ **ᴘᴏᴡᴇʀᴇᴅ ʙʏ:** [ᴛᴇᴧᴍ ᴊᴧᴘᴧɴᴇsᴇ]({TEAM_LINK})"
+        )
+
+    points = user.get("points", 0)
+
+    top_points = players[0].get("points", 0) if players else 0
+    bar_length = 10
+
+    filled = (
+        min(bar_length, int((points / top_points) * bar_length))
+        if top_points > 0 else 0
+    )
+
+    progress_bar = "█" * filled + "░" * (bar_length - filled)
+
+    medals = ["🥇", "🥈", "🥉"]
+    player_list = ""
+
+    for idx, player in enumerate(players, start=1):
+        uid = player.get("user_id")
+        name = player.get("name") or "Unknown"
+        player_points = player.get("points", 0)
+
+        mention = (
+            f"[{name}](tg://user?id={uid})"
+            if uid else name
+        )
+
+        medal = medals[idx - 1] if idx <= 3 else f"`#{idx}`"
+
+        player_list += (
+            f"{medal} {mention} — ⭐ `{player_points}`\n"
+        )
+
+    return (
+        f"🏅 **ʏᴏᴜʀ ʀᴀɴᴋɪɴɢ** 🏅\n\n"
+        f"👤 **Name:** {user.get('name', 'Unknown')}\n"
+        f"⭐ **Points:** `{points}`\n"
+        f"🏆 **Rank:** `#{rank if isinstance(rank, int) else '-'} ` of `{total}` players\n\n"
+        f"📈 **Progress:** `{progress_bar}`\n\n"
+        f"━━━━━━━━━━━━━━━━━━━\n"
+        f"👥 **{title}**\n\n"
+        f"{player_list}"
+        f"━━━━━━━━━━━━━━━━━━━\n"
+        f"⚡⚡ **ᴘᴏᴡᴇʀᴇᴅ ʙʏ:** [ᴛᴇᴧᴍ ᴊᴧᴘᴧɴᴇsᴇ]({TEAM_LINK})"
+    )
+
+
+def get_ranking_data(user_id, group_id=0, view="global"):
+
+    if view == "group":
+
+        user = group_users_col.find_one({
+            "group_id": group_id,
+            "user_id": user_id
+        })
+
+        rank_result = get_group_user_rank(group_id, user_id)
+        rank = rank_result[0] if isinstance(rank_result, tuple) else rank_result
+
+        total = get_group_users_count(group_id)
+        players = get_group_top_users(group_id, 10)
+
+        title = "ɢʀᴏᴜᴘ ᴘʟᴀʏᴇʀs"
+
+    else:
+
+        user = users_col.find_one({
+            "user_id": user_id
+        })
+
+        rank_result = get_user_rank(user_id)
+        rank = rank_result[0] if isinstance(rank_result, tuple) else rank_result
+
+        total = total_users()
+        players = get_top_users(10)
+
+        title = "ɢʟᴏʙᴀʟ ᴘʟᴀʏᴇʀs"
+
+    return build_ranking_text(
+        user,
+        rank,
+        total,
+        players,
+        title
+    )
+
+
+
+
+
+
+
+
+
+
+def ranking_keyboard(group_id, user_id):
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                "👥 Group Ranking",
+                callback_data=f"rank_group_{group_id}_{user_id}"
+            ),
+            InlineKeyboardButton(
+                "🌍 Global Ranking",
+                callback_data=f"rank_global_{group_id}_{user_id}"
+            )
+        ]
+    ])
 
 
 
@@ -761,64 +890,86 @@ async def topgame_command(client: Client, message: Message):
 
 @Client.on_message(filters.command("ranking"))
 async def ranking_command(client: Client, message: Message):
+
+    if not message.from_user:
+        return
+
     user_id = message.from_user.id
 
-    # 🔹 Fetch all players sorted by points
-    players = list(
-        users_col.find({}, {"_id": 0, "user_id": 1, "name": 1, "points": 1})
-        .sort("points", -1)
+    if message.chat.type in ("group", "supergroup"):
+        group_id = message.chat.id
+        view = "group"
+    else:
+        group_id = 0
+        view = "global"
+
+    ranking_text = get_ranking_data(
+        user_id, group_id, view
     )
 
-    if not players:
-        return await message.reply_text("❌ No rankings available yet!")
-
-    total_players = len(players)
-
-    # 🔹 Find current user's data & rank
-    current_user = None
-    rank = None
-    for idx, user in enumerate(players, start=1):
-        if user.get("user_id") == user_id:
-            current_user = user
-            rank = idx
-            break
-
-    if not current_user:
-        return await message.reply_text("❌ You haven't played any games yet!")
-
-    points = current_user.get("points", 0)
-
-    # 🔹 Progress bar (relative to top player)
-    top_points = players[0]["points"]
-    bar_length = 10
-    filled = int((points / top_points) * bar_length) if top_points > 0 else 0
-    progress_bar = "█" * filled + "░" * (bar_length - filled)
-
-    # 🔹 Player list (all players with mentions)
-    player_list = ""
-    for idx, user in enumerate(players, start=1):
-        uid = user.get("user_id")
-        name = user.get("name", "Unknown")
-        mention = f"[{name}](tg://user?id={uid})" if uid else name
-        player_list += f"`#{idx}` {mention} — ⭐ `{user.get('points', 0)}`\n"
-
-    ranking_text = (
-        f"🏅 **ʏᴏᴜʀ ʀᴀɴᴋɪɴɢ** 🏅\n\n"
-        f"👤 **Name:** {current_user.get('name')}\n"
-        f"⭐ **Points:** `{points}`\n"
-        f"🏆 **Rank:** `#{rank}` of `{total_players}` players\n\n"
-        f"📈 **Progress:** `{progress_bar}`\n\n"
-        f"━━━━━━━━━━━━━━━━━━━\n"
-        f"👥 **ᴀʟʟ ᴘʟᴀʏᴇʀs**\n"
-        f"{player_list}"
-        f"━━━━━━━━━━━━━━━━━━━\n"
-        f"⚡⚡ **ᴘᴏᴡᴇʀᴇᴅ ʙʏ:** [ᴛᴇᴧᴍ ᴊᴧᴘᴧɴᴇsᴇ]({TEAM_LINK})"
-    )
+    keyboard = ranking_keyboard(group_id, user_id)
 
     await message.reply_text(
         ranking_text,
+        parse_mode=ParseMode.MARKDOWN,
+        reply_markup=keyboard,
         disable_web_page_preview=True
     )
+
+
+
+
+
+from pyrogram.errors import MessageNotModified
+
+@Client.on_callback_query(
+    filters.regex(r"^rank_(group|global)_(-?\d+)_(\d+)$")
+)
+async def ranking_callback(client, callback_query):
+
+    view = callback_query.matches[0].group(1)
+    group_id = int(callback_query.matches[0].group(2))
+    user_id = int(callback_query.matches[0].group(3))
+
+    if callback_query.from_user.id != user_id:
+        return await callback_query.answer(
+            "This ranking menu belongs to another user!",
+            show_alert=True
+        )
+
+    if view == "group" and group_id == 0:
+        return await callback_query.answer(
+            "Open ranking inside a group!",
+            show_alert=True
+        )
+
+    ranking_text = get_ranking_data(
+        user_id=user_id,
+        group_id=group_id,
+        view=view
+    )
+
+    try:
+        await callback_query.message.edit_text(
+            ranking_text,
+            parse_mode=ParseMode.MARKDOWN,
+            reply_markup=ranking_keyboard(group_id, user_id),
+            disable_web_page_preview=True
+        )
+    except MessageNotModified:
+        pass
+
+    await callback_query.answer()
+
+
+
+
+
+
+
+
+
+
 
 
 # -------------------- ANSWER HANDLER -------------------- #
@@ -826,41 +977,68 @@ async def ranking_command(client: Client, message: Message):
 @Client.on_message(
     filters.group
     & (filters.text | filters.caption)
-    & ~filters.command(["topgame", "ranking", "start", "help", "ping", "alive"])
+    & ~filters.command([
+        "topgame", "ranking", "start",
+        "help", "ping", "alive"
+    ])
 )
 async def answer_handler(client: Client, message: Message):
+
     group_id = message.chat.id
     challenge = active_challenges.get(group_id)
 
-    if not challenge:
+    if not challenge or not message.from_user:
         return
 
     user_text = message.text or message.caption
+
     if not user_text:
         return
 
     if user_text.lower().strip() == challenge["word"]:
+
         reward = challenge["reward"]
 
-        users_col.update_one(
-            {"user_id": message.from_user.id},
-            {
-                "$setOnInsert": {
-                    "user_id": message.from_user.id,
-                    "name": message.from_user.first_name
-                },
-                "$inc": {
-                    "points": reward,
-                    "coins": reward
-                }
-            },
-            upsert=True
-        )
+        try:
+            record_game_result(
+                user_id=message.from_user.id,
+                name=message.from_user.first_name or "Unknown",
+                points=reward,
+                coins=reward,
+                group_id=group_id
+            )
 
-        await message.reply_text(
-            f"🎉 **ᴡɪɴɴᴇʀ!**\n\n"
-            f"{message.from_user.first_name} ᴛʏᴘᴇᴅ ᴄᴏʀʀᴇᴄᴛʟʏ!\n"
-            f"+{reward} ᴘᴏɪɴᴛs ᴧᴅᴅᴇᴅ 🏆"
-        )
+            await message.reply_text(
+                f"🎉 **ᴡɪɴɴᴇʀ!**\n\n"
+                f"{message.from_user.first_name} ᴛʏᴘᴇᴅ ᴄᴏʀʀᴇᴄᴛʟʏ!\n"
+                f"+{reward} ᴘᴏɪɴᴛs ᴧᴅᴅᴇᴅ 🏆"
+            )
 
-        active_challenges.pop(group_id, None)
+            active_challenges.pop(group_id, None)
+
+        except Exception as e:
+            print(f"[GAME SCORE ERROR] {e}")
+
+            await message.reply_text(
+                "❌ Score update failed. Please try again."
+            )
+            
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    
+
+
+# -------------------- ANSWER HANDLER -------------------- #
